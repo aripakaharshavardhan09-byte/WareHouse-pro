@@ -1,0 +1,260 @@
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+model Warehouse {
+  id          String   @id @default(uuid())
+  name        String
+  code        String   @unique
+  address     String
+  totalArea   Float    // sq meters
+  capacity    Int      // total bin capacity
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  zones       Zone[]
+  orders      Order[]
+  alerts      Alert[]
+  exceptions  Exception[]
+}
+
+model Zone {
+  id          String    @id @default(uuid())
+  warehouseId String
+  warehouse   Warehouse @relation(fields: [warehouseId], references: [id], onDelete: Cascade)
+  code        String    // e.g. "ZONE-A"
+  name        String    // e.g. "Zone A (High Demand)"
+  type        String    // HIGH_DEMAND, BULK, COLD_STORAGE, RESERVE, RECEIVING, DISPATCH, PACKING, QC
+  color       String    // HEX color for 3D visualization
+  boundsX     Float     // 3D positioning bounds
+  boundsZ     Float
+  width       Float
+  length      Float
+  
+  racks       Rack[]
+}
+
+model Rack {
+  id          String   @id @default(uuid())
+  zoneId      String
+  zone        Zone     @relation(fields: [zoneId], references: [id], onDelete: Cascade)
+  code        String   // e.g. "RACK-A01"
+  aisle       String   // e.g. "Aisle 1"
+  posX        Float    // 3D X position
+  posY        Float    // 3D Y position
+  posZ        Float    // 3D Z position
+  levels      Int      @default(4)
+  sections    Int      @default(6)
+  capacity    Int      @default(24)
+
+  bins        Bin[]
+}
+
+model Bin {
+  id          String     @id @default(uuid())
+  rackId      String
+  rack        Rack       @relation(fields: [rackId], references: [id], onDelete: Cascade)
+  code        String     @unique // e.g. "A01-01-02" (Rack-Level-Section)
+  level       Int
+  section     Int
+  maxWeight   Float      // kg
+  status      String     @default("EMPTY") // EMPTY, OCCUPIED, RESERVED, DAMAGED, BLOCKED
+
+  inventories Inventory[]
+}
+
+model Product {
+  id            String   @id @default(uuid())
+  sku           String   @unique // e.g. "WH-2048"
+  name          String
+  description   String?
+  category      String   // Electronics, Apparel, Fasteners, Medical, Heavy Machinery
+  abcClass      String   @default("A") // A, B, C
+  price         Float
+  weight        Float    // kg
+  dimensions    String   // L x W x H cm
+  reorderLevel  Int      @default(100)
+  dailyDemand   Float    @default(30.0)
+  imageUrl      String?
+
+  inventories   Inventory[]
+  orderItems    OrderItem[]
+}
+
+model Inventory {
+  id           String   @id @default(uuid())
+  binId        String
+  bin          Bin      @relation(fields: [binId], references: [id], onDelete: Cascade)
+  productId    String
+  product      Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  availableQty Int      @default(0)
+  reservedQty  Int      @default(0)
+  damagedQty   Int      @default(0)
+  updatedAt    DateTime @updatedAt
+
+  allocations  InventoryAllocation[]
+  movements    InventoryMovement[]
+}
+
+model InventoryMovement {
+  id          String    @id @default(uuid())
+  inventoryId String
+  inventory   Inventory @relation(fields: [inventoryId], references: [id], onDelete: Cascade)
+  movementType String   // RECEIVE, PICK, REPLENISH, DAMAGE, ADJUST
+  quantity    Int
+  reason      String
+  createdAt   DateTime  @default(now())
+}
+
+model Order {
+  id              String      @id @default(uuid())
+  warehouseId     String
+  warehouse       Warehouse   @relation(fields: [warehouseId], references: [id], onDelete: Cascade)
+  orderNumber     String      @unique // e.g. "ORD-1042"
+  customerName    String
+  customerTier    String      @default("STANDARD") // VIP, EXPRESS, STANDARD
+  currentStage    String      @default("NEW") // NEW, PRIORITY_SET, INVENTORY_CHECKED, ALLOCATED, PICKING, PACKING, QC, DISPATCHED, DELIVERED, CANCELLED
+  priorityScore   Int         @default(50) // 0-100
+  priorityReason  String?
+  riskStatus      String      @default("NORMAL") // NORMAL, WARNING, CRITICAL
+  slaDeadline     DateTime
+  pickerId        String?
+  picker          Picker?     @relation(fields: [pickerId], references: [id])
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+
+  items           OrderItem[]
+  allocations     InventoryAllocation[]
+  pickingTasks    PickingTask[]
+  qualityChecks   QualityCheck[]
+  dispatch        Dispatch?
+}
+
+model OrderItem {
+  id          String   @id @default(uuid())
+  orderId     String
+  order       Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  productId   String
+  product     Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  quantity    Int
+  pickedQty   Int      @default(0)
+  status      String   @default("PENDING") // PENDING, ALLOCATED, PICKED, SHORTAGE, DAMAGED
+}
+
+model InventoryAllocation {
+  id          String    @id @default(uuid())
+  orderId     String
+  order       Order     @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  inventoryId String
+  inventory   Inventory @relation(fields: [inventoryId], references: [id], onDelete: Cascade)
+  quantity    Int
+  status      String    @default("ACTIVE") // ACTIVE, RELEASED, FULFILLED
+  allocatedAt DateTime  @default(now())
+}
+
+model Picker {
+  id          String   @id @default(uuid())
+  name        String
+  code        String   @unique
+  status      String   @default("AVAILABLE") // AVAILABLE, PICKING, ON_BREAK, OFF_DUTY
+  currentZone String?
+  accuracy    Float    @default(98.5)
+  pickRate    Float    @default(45.0) // items per hour
+
+  orders      Order[]
+  tasks       PickingTask[]
+}
+
+model PickingTask {
+  id           String      @id @default(uuid())
+  orderId      String
+  order        Order       @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  pickerId     String
+  picker       Picker      @relation(fields: [pickerId], references: [id], onDelete: Cascade)
+  status       String      @default("PENDING") // PENDING, IN_PROGRESS, COMPLETED, BLOCKED
+  distanceM    Float       @default(0)
+  estimatedSec Int         @default(300)
+  optimization Int         @default(15) // % route optimization
+  stopsCount   Int         @default(3)
+  routeJson    String?     // Array of 3D waypoints
+  startedAt    DateTime?
+  completedAt  DateTime?
+}
+
+model PackingStation {
+  id           String   @id @default(uuid())
+  code         String   @unique // e.g. "PACK-01"
+  status       String   @default("AVAILABLE") // AVAILABLE, BUSY, BLOCKED, MAINTENANCE
+  currentOrder String?
+  queueLength  Int      @default(0)
+  avgPackSec   Int      @default(120)
+}
+
+model QualityCheck {
+  id          String   @id @default(uuid())
+  orderId     String
+  order       Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  inspector   String   @default("Inspector AI-QC")
+  status      String   @default("PENDING") // PENDING, PASSED, FAILED, REQUIRES_REVIEW
+  defectsJson String?
+  checkedAt   DateTime @default(now())
+}
+
+model Dispatch {
+  id              String   @id @default(uuid())
+  orderId         String   @unique
+  order           Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  dockCode        String   // e.g. "DOCK-04"
+  carrier         String   // FedEx, DHL, UPS, Internal Fleet
+  trackingNumber  String?
+  status          String   @default("READY") // READY, LOADING, LOADED, DISPATCHED, DELIVERED, DELAYED
+  dispatchDeadline DateTime
+  dispatchedAt    DateTime?
+}
+
+model Alert {
+  id          String    @id @default(uuid())
+  warehouseId String
+  warehouse   Warehouse @relation(fields: [warehouseId], references: [id], onDelete: Cascade)
+  type        String    // STOCKOUT, SLA_RISK, CONGESTION, DAMAGE, MISMATCH
+  severity    String    // INFO, WARNING, CRITICAL
+  title       String
+  message     String
+  entityId    String?   // Related orderId or SKU
+  resolved    Boolean   @default(false)
+  createdAt   DateTime  @default(now())
+}
+
+model Exception {
+  id          String    @id @default(uuid())
+  warehouseId String
+  warehouse   Warehouse @relation(fields: [warehouseId], references: [id], onDelete: Cascade)
+  code        String    @unique // e.g. "EXC-104"
+  type        String    // DAMAGED_ITEM, MISSING_ITEM, QUANTITY_MISMATCH, LOCATION_MISMATCH, SLA_BREACH
+  severity    String    @default("WARNING") // CRITICAL, WARNING, RESOLVED
+  title       String
+  description String
+  affectedSku String?
+  affectedOrder String?
+  suggestedAction String
+  status      String    @default("OPEN") // OPEN, IN_ANALYSIS, RESOLVED
+  createdAt   DateTime  @default(now())
+  resolvedAt  DateTime?
+}
+
+model DecisionLog {
+  id          String   @id @default(uuid())
+  timestamp   DateTime @default(now())
+  decision    String
+  category    String   // PRIORITY, ALLOCATION, ROUTE, REPLENISHMENT, EXCEPTION
+  reason      String
+  recommendation String
+  userAction  String   @default("APPROVED") // APPROVED, OVERRIDDEN, REJECTED
+  result      String
+  entityId    String?
+}
